@@ -1,0 +1,94 @@
+# Ask for playlist file name (with or without .wpl)
+$playlistName = Read-Host "Enter the playlist file name (e.g., MyPlaylist or MyPlaylist.wpl)"
+
+# Add .wpl if missing
+if (-not ($playlistName -match "\.wpl$")) { $playlistName += ".wpl" }
+
+# Full path in current folder
+$playlistFile = Join-Path -Path (Get-Location) -ChildPath $playlistName
+
+if (!(Test-Path $playlistFile)) {
+    Write-Host "❌ Playlist not found in current folder: '$playlistName'" -ForegroundColor Red
+    exit
+}
+
+# Ask user if paths are relative or absolute; default is R
+$mode = Read-Host "Are song paths Relative (R) or Absolute (A)? [Default: R]"
+if ([string]::IsNullOrWhiteSpace($mode)) { $mode = "R" }
+$mode = $mode.Trim().ToUpper()
+if ($mode -notin @("R","A")) {
+    Write-Host "❌ Invalid option. Enter R for Relative or A for Absolute." -ForegroundColor Red
+    exit
+}
+
+# If relative, ask for base folder
+if ($mode -eq "R") {
+    $baseFolder = Read-Host "Enter the base folder for relative paths (e.g., D:\Music) [Default: current folder]"
+    if ([string]::IsNullOrWhiteSpace($baseFolder)) { $baseFolder = Get-Location }
+    if (!(Test-Path $baseFolder)) {
+        Write-Host "❌ Base folder does not exist: $baseFolder" -ForegroundColor Red
+        exit
+    }
+}
+
+# Load XML
+try { [xml]$playlistXml = Get-Content -Path $playlistFile -ErrorAction Stop }
+catch {
+    Write-Host "❌ Could not read playlist file. Make sure it's a valid WPL file." -ForegroundColor Red
+    exit
+}
+
+# Ignore namespaces and select all <media> nodes
+$mediaNodes = $playlistXml.SelectNodes("//*[local-name()='media']")
+
+if ($mediaNodes.Count -eq 0) {
+    Write-Host "No songs found in playlist." -ForegroundColor Yellow
+    exit
+}
+
+$missing = @()
+
+foreach ($node in $mediaNodes) {
+    $src = $node.src.Trim()
+
+    if ($mode -eq "R") {
+        # Resolve relative path from base folder
+        $fullPath = Join-Path -Path $baseFolder -ChildPath $src
+    } else {
+        # Absolute path mode
+        $fullPath = $src
+    }
+
+    # Check existence
+    if (!(Test-Path $fullPath)) {
+        $missing += $node
+    }
+}
+
+if ($missing.Count -eq 0) {
+    Write-Host "All files exist." -ForegroundColor Green
+} else {
+    Write-Host "`Found $($missing.Count) missing/broken entries:" -ForegroundColor Yellow
+    foreach ($node in $missing) {
+        Write-Host " - $($node.src)"
+    }
+
+    # Ask permission to delete
+    $confirm = Read-Host "`nDo you want to remove these missing entries from the playlist? (Y/N)"
+    if ($confirm -match "^[Yy]$") {
+        # Backup original playlist
+        $backupFile = "$playlistFile.bak"
+        Copy-Item $playlistFile $backupFile -Force
+
+        # Remove missing nodes
+        foreach ($node in $missing) {
+            $null = $node.ParentNode.RemoveChild($node)
+        }
+
+        # Save cleaned playlist
+        $playlistXml.Save($playlistFile)
+        Write-Host "Missing entries removed. Backup saved at: $backupFile" -ForegroundColor Green
+    } else {
+        Write-Host "No changes made." -ForegroundColor Cyan
+    }
+}
